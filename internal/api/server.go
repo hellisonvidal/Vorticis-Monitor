@@ -25,7 +25,7 @@ import (
 	"vorticis.com.br/monitor/internal/store"
 )
 
-const Versao = "1.12.0"
+const Versao = "1.12.1"
 
 type Server struct {
 	M      *servicos.Monitor

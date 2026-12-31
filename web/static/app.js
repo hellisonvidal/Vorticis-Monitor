@@ -646,11 +646,17 @@ async function blocoCertificado(el, cnpjBase, opts = {}) {
     box.innerHTML = `<p class="muted">Procurando certificados instalados neste computador…</p>`;
     try {
       const todos = await api("/certificados/instalados");
-      const l = opts.aceitarCPF ? todos : todos.filter(x => x.cnpj.length === 14);
-      if (!l.length) { box.innerHTML = `<div class="aviso">Nenhum certificado ${opts.aceitarCPF ? "e-CNPJ ou e-CPF" : "e-CNPJ"} instalado no Windows deste usuário. Use a aba <b>Arquivo .pfx / .p12</b>.</div>`; return; }
+      const l = opts.aceitarCPF ? todos : todos.filter(x => x.cnpj.length === 14 || !x.cnpj);
+      if (!l.length) {
+        const aviso = !opts.aceitarCPF && todos.length
+          ? `Foram encontrados ${todos.length} certificado(s) e-CPF instalado(s) no Windows, mas esta opção exige e-CNPJ. Para consultar NFS-e com e-CPF de representante legal, cadastre a empresa pelo CNPJ e escolha <b>Representante legal (certificado digital)</b> em Empresas › Editar.`
+          : `Nenhum certificado ${opts.aceitarCPF ? "e-CNPJ ou e-CPF" : "e-CNPJ"} instalado no Windows. Use a aba <b>Arquivo .pfx / .p12</b>.`;
+        box.innerHTML = `<div class="aviso">${aviso}</div>`; return;
+      }
       const pref = l.findIndex(x => x.valido && (!cnpjBase || x.cnpj.startsWith(cnpjBase)));
+      const tipoCert = x => x.cnpj.length === 11 ? "e-CPF · " + docFmt(x.cnpj) : x.cnpj.length === 14 ? "e-CNPJ · " + docFmt(x.cnpj) : "Certificado";
       box.innerHTML = `<div class="certs">${l.map((x, i) => `<label class="cert-item ${x.valido ? "" : "off"}"><input type="radio" name="impressao" value="${esc(x.impressao)}" ${i === pref ? "checked" : ""} ${x.valido ? "" : "disabled"} ${req}>
-        <div><b>${esc(x.titular)}</b><div class="doc-sub">${x.cnpj.length === 11 ? "e-CPF" : "e-CNPJ"} · ${docFmt(x.cnpj)} · ${esc(x.emissor)} · ${x.valido ? "válido até " + dia(x.valido_ate) : "vencido em " + dia(x.valido_ate)}</div></div></label>`).join("")}</div>
+        <div><b>${esc(x.titular)}</b><div class="doc-sub">${tipoCert(x)} · ${esc(x.emissor)} · ${x.valido ? "válido até " + dia(x.valido_ate) : "vencido em " + dia(x.valido_ate)}</div></div></label>`).join("")}</div>
         <p class="muted" style="font-size:12px">Se a chave puder ser exportada, uma cópia criptografada fica no cofre do monitor. Caso contrário, o monitor usa o certificado direto do Windows (que pode pedir confirmação de uso).</p>`;
     } catch (e) { box.innerHTML = `<div class="aviso">${esc(e.message)}. Use a aba <b>Arquivo .pfx / .p12</b>.</div>`; }
   };

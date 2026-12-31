@@ -41,17 +41,22 @@ type Certificado struct {
 // oidCNPJ é o OtherName ICP-Brasil (2.16.76.1.3.3) que contém o CNPJ.
 // oidCPF é o OtherName ICP-Brasil (2.16.76.1.3.1): DDMMAAAA (8) + CPF (11) + ...
 var (
-	oidCNPJ     = []byte{0x06, 0x05, 0x60, 0x4c, 0x01, 0x03, 0x03}
-	oidCPF      = []byte{0x06, 0x05, 0x60, 0x4c, 0x01, 0x03, 0x01}
-	reDigitos14 = regexp.MustCompile(`[0-9A-Z]{12}[0-9]{2}`)
-	reDataCPF   = regexp.MustCompile(`[0-9]{8}([0-9]{11})`)
+	oidCNPJ           = []byte{0x06, 0x05, 0x60, 0x4c, 0x01, 0x03, 0x03}
+	oidCPF            = []byte{0x06, 0x05, 0x60, 0x4c, 0x01, 0x03, 0x01}
+	reDigitos14       = regexp.MustCompile(`[0-9A-Z]{12}[0-9]{2}`)
+	reDataCPF         = regexp.MustCompile(`[0-9]{8}([0-9]{11})`)
+	errSemRepositorio = errors.New("o repositório de certificados do Windows só está disponível no Windows")
 )
 
-// CarregarPFX decodifica o arquivo .pfx/.p12 (DER ou BER com comprimento indefinido).
+// CarregarPFX decodifica o arquivo .pfx/.p12 (DER, BER com comprimento indefinido
+// ou via Crypt32 nativo no Windows).
 func CarregarPFX(pfx []byte, senha string) (*Certificado, error) {
 	key, leaf, cas, err := decodificarPFX(pfx, senha)
 	if err != nil {
-		return nil, fmt.Errorf("não foi possível abrir o certificado (senha incorreta ou arquivo inválido): %w", err)
+		if errors.Is(err, pkcs12.ErrIncorrectPassword) {
+			return nil, errors.New("senha do certificado incorreta")
+		}
+		return nil, fmt.Errorf("não foi possível abrir o certificado: %w", err)
 	}
 	rk, ok := key.(*rsa.PrivateKey)
 	if !ok {
@@ -66,25 +71,33 @@ func decodificarPFX(pfx []byte, senha string) (any, *x509.Certificate, []*x509.C
 	if err == nil {
 		return key, leaf, cas, nil
 	}
-	// Tenta converter BER (ex.: comprimento indefinido) para DER.
-	der, berErr := ber2der(pfx)
-	if berErr != nil {
-		return nil, nil, nil, err
-	}
-	if !bytes.Equal(der, pfx) {
-		if k, l, c, e := pkcs12.DecodeChain(der, senha); e == nil {
-			return k, l, c, nil
-		} else {
-			err = e
+	// Tenta converter BER externo (comprimento indefinido / OCTET STRING construída) para DER.
+	if der, berErr := ber2der(pfx); berErr == nil {
+		if !bytes.Equal(der, pfx) {
+			if k, l, c, e := pkcs12.DecodeChain(der, senha); e == nil {
+				return k, l, c, nil
+			} else {
+				err = e
+			}
+		}
+		// Alguns .pfx usam BER dentro de authSafe ou EncryptedContent [0] construído (0xA0 0x80).
+		if norm, nErr := normalizarPFXInterno(der, senha); nErr == nil && !bytes.Equal(norm, der) {
+			if k, l, c, e := pkcs12.DecodeChain(norm, senha); e == nil {
+				return k, l, c, nil
+			} else {
+				err = e
+			}
 		}
 	}
-	// Alguns .pfx usam BER também dentro do OCTET STRING de authSafe.
-	if norm, nErr := normalizarPFXInterno(der, senha); nErr == nil && !bytes.Equal(norm, der) {
-		if k, l, c, e := pkcs12.DecodeChain(norm, senha); e == nil {
-			return k, l, c, nil
-		} else {
-			err = e
+	// No Windows, usa o Crypt32 nativo (PFXImportCertStore em memória) como fallback:
+	// suporta 100% dos formatos BER e algoritmos legados/modernos aceitos pelo Windows.
+	if wk, wl, wc, werr := importarPFXWindows(pfx, senha); werr == nil {
+		return wk, wl, wc, nil
+	} else if !errors.Is(werr, errSemRepositorio) {
+		if errors.Is(werr, pkcs12.ErrIncorrectPassword) {
+			return nil, nil, nil, pkcs12.ErrIncorrectPassword
 		}
+		err = werr
 	}
 	return nil, nil, nil, err
 }
@@ -133,6 +146,26 @@ type CertRepositorio struct {
 	Valido    bool      `json:"valido"`
 }
 
+func limparDocCert(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(s) {
+		if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func soDigitosCert(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func extrairCNPJ(c *x509.Certificate) string {
 	for _, ext := range c.Extensions {
 		if ext.Id.String() == "2.5.29.17" {
@@ -150,9 +183,21 @@ func extrairCNPJ(c *x509.Certificate) string {
 	}
 	// Padrão do CN ICP-Brasil: "RAZAO SOCIAL:12345678000199" ou "NOME:12345678901"
 	if p := strings.LastIndex(c.Subject.CommonName, ":"); p >= 0 {
-		v := strings.TrimSpace(c.Subject.CommonName[p+1:])
-		if len(v) == 14 || len(v) == 11 {
-			return v
+		raw := strings.TrimSpace(c.Subject.CommonName[p+1:])
+		if d := soDigitosCert(raw); len(d) == 11 {
+			return d
+		}
+		if d := limparDocCert(raw); len(d) == 14 {
+			return d
+		}
+	}
+	// Fallback: alguns certificados ICP-Brasil trazem o CPF/CNPJ em Subject.SerialNumber.
+	if c.Subject.SerialNumber != "" {
+		if d := soDigitosCert(c.Subject.SerialNumber); len(d) == 11 {
+			return d
+		}
+		if d := limparDocCert(c.Subject.SerialNumber); len(d) == 14 {
+			return d
 		}
 	}
 	return ""

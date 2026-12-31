@@ -296,11 +296,13 @@ func writeDERLength(out *bytes.Buffer, n int) {
 
 // ---------------- Normalização de PKCS#12 com BER interno ----------------
 
-var oidPKCS7Data = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
 var (
-	oidMacSHA1   = asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}
-	oidMacSHA256 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
-	oidMacSHA512 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
+	oidPKCS7Data          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
+	oidPKCS7EncryptedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 6}
+	oidMacSHA1            = asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}
+	oidMacSHA256          = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
+	oidMacSHA384          = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
+	oidMacSHA512          = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
 )
 
 type p12PDU struct {
@@ -314,6 +316,17 @@ type p12ContentInfo struct {
 	Content     asn1.RawValue `asn1:"tag:0,explicit,optional"`
 }
 
+type p12EncryptedData struct {
+	Version              int
+	EncryptedContentInfo p12EncryptedContentInfo
+}
+
+type p12EncryptedContentInfo struct {
+	ContentType                asn1.ObjectIdentifier
+	ContentEncryptionAlgorithm pkix.AlgorithmIdentifier
+	EncryptedContent           asn1.RawValue `asn1:"tag:0,optional"`
+}
+
 type p12MacData struct {
 	Mac        p12DigestInfo
 	MacSalt    []byte
@@ -325,9 +338,9 @@ type p12DigestInfo struct {
 	Digest    []byte
 }
 
-// normalizarPFXInterno converte AuthenticatedSafe e SafeContents internos de BER
-// para DER quando o PKCS#12 usa comprimento indefinido dentro do OCTET STRING de
-// authSafe. Valida o MAC original com a senha antes de reemitir o MAC para o DER.
+// normalizarPFXInterno converte AuthenticatedSafe, SafeContents internos e
+// EncryptedContent ([0] IMPLICIT OCTET STRING construído 0xA0 → primitivo 0x80)
+// de BER para DER. Valida o MAC original com a senha antes de reemitir o MAC.
 func normalizarPFXInterno(derPFX []byte, senha string) ([]byte, error) {
 	var pdu p12PDU
 	if _, err := asn1.Unmarshal(derPFX, &pdu); err != nil {
@@ -363,23 +376,46 @@ func normalizarPFXInterno(derPFX []byte, senha string) ([]byte, error) {
 		return nil, err
 	}
 
-	// Converte eventuais SafeContents BER dentro de ContentInfo do tipo data.
+	// Normaliza cada ContentInfo dentro de AuthenticatedSafe:
+	// - pkcs7-data: converte SafeContents BER interno para DER;
+	// - pkcs7-encryptedData: converte EncryptedContent [0] construído (0xA0)
+	//   com fragmentos OCTET STRING (0x04) para [0] primitivo (0x80).
 	var infos []p12ContentInfo
 	if _, err := asn1.Unmarshal(authSafeDER, &infos); err == nil {
 		mudou := false
 		for i := range infos {
-			if !infos[i].ContentType.Equal(oidPKCS7Data) {
-				continue
-			}
-			var inner []byte
-			if _, err := asn1.Unmarshal(infos[i].Content.Bytes, &inner); err != nil {
-				continue
-			}
-			if innerDER, err := ber2der(inner); err == nil && !bytes.Equal(innerDER, inner) {
-				oct, err := asn1.Marshal(innerDER)
-				if err == nil {
-					infos[i].Content = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: oct}
-					mudou = true
+			switch {
+			case infos[i].ContentType.Equal(oidPKCS7Data):
+				var inner []byte
+				if _, err := asn1.Unmarshal(infos[i].Content.Bytes, &inner); err != nil {
+					continue
+				}
+				if innerDER, err := ber2der(inner); err == nil && !bytes.Equal(innerDER, inner) {
+					if oct, err := asn1.Marshal(innerDER); err == nil {
+						infos[i].Content = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: oct}
+						mudou = true
+					}
+				}
+			case infos[i].ContentType.Equal(oidPKCS7EncryptedData):
+				var ed p12EncryptedData
+				if _, err := asn1.Unmarshal(infos[i].Content.Bytes, &ed); err != nil {
+					continue
+				}
+				ec := ed.EncryptedContentInfo.EncryptedContent
+				if ec.Class == asn1.ClassContextSpecific && ec.Tag == 0 && ec.IsCompound {
+					var joined bytes.Buffer
+					if _, err := collectBEROctetChunks(ec.Bytes, 0, false, len(ec.Bytes), 4, &joined, 0); err == nil {
+						ed.EncryptedContentInfo.EncryptedContent = asn1.RawValue{
+							Class:      asn1.ClassContextSpecific,
+							Tag:        0,
+							IsCompound: false,
+							Bytes:      joined.Bytes(),
+						}
+						if raw, err := asn1.Marshal(ed); err == nil {
+							infos[i].Content = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: raw}
+							mudou = true
+						}
+					}
 				}
 			}
 		}
@@ -434,6 +470,8 @@ func calcularMacPKCS12(m *p12MacData, msg, pass []byte) ([]byte, error) {
 		hFn, u, v = sha1.New, 20, 64
 	case m.Mac.Algorithm.Algorithm.Equal(oidMacSHA256):
 		hFn, u, v = sha256.New, 32, 64
+	case m.Mac.Algorithm.Algorithm.Equal(oidMacSHA384):
+		hFn, u, v = sha512.New384, 48, 128
 	case m.Mac.Algorithm.Algorithm.Equal(oidMacSHA512):
 		hFn, u, v = sha512.New, 64, 128
 	default:

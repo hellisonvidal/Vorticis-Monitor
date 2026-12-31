@@ -2,11 +2,12 @@
 
 package sefaz
 
-import "errors"
+import (
+	"crypto/rsa"
+	"crypto/x509"
+)
 
-var errSemRepositorio = errors.New("o repositório de certificados do Windows só está disponível no Windows")
-
-// ListarRepositorio lista os certificados e-CNPJ instalados (somente Windows).
+// ListarRepositorio lista os certificados instalados (somente Windows).
 func ListarRepositorio() ([]CertRepositorio, error) { return nil, errSemRepositorio }
 
 // CarregarRepositorio abre um certificado instalado pelo thumbprint (somente Windows).
@@ -14,3 +15,8 @@ func CarregarRepositorio(impressao string) (*Certificado, error) { return nil, e
 
 // ExportarRepositorio exporta o certificado instalado para .pfx (somente Windows).
 func ExportarRepositorio(impressao, senha string) ([]byte, error) { return nil, errSemRepositorio }
+
+// importarPFXWindows está disponível apenas no Windows.
+func importarPFXWindows(pfx []byte, senha string) (*rsa.PrivateKey, *x509.Certificate, []*x509.Certificate, error) {
+	return nil, nil, nil, errSemRepositorio
+}
