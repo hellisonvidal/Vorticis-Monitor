@@ -48,4 +48,10 @@ func TestDistNFSe(t *testing.T) {
 	if r, _ = c.DistNFSe(context.Background(), "8", ""); !r.NegadoAcess {
 		t.Fatal("403 deve indicar acesso negado")
 	}
+	if _, err = c.DistNFSe(context.Background(), "0", "12345678901"); err != nil {
+		t.Fatalf("cpfConsulta: %v", err)
+	}
+	if consulta != "/contribuintes/DFe/0?lote=true&cpfConsulta=12345678901" {
+		t.Fatalf("consulta cpf = %s", consulta)
+	}
 }

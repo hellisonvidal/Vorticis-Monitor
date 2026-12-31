@@ -25,7 +25,7 @@ import (
 	"vorticis.com.br/monitor/internal/store"
 )
 
-const Versao = "1.11.0"
+const Versao = "1.12.0"
 
 type Server struct {
 	M      *servicos.Monitor
@@ -357,9 +357,13 @@ func (s *Server) salvarEmpresa(w http.ResponseWriter, r *http.Request) {
 		erro(w, 400, "regime deve ser SN, MEI, LP ou LR")
 		return
 	}
-	if e.NFSeModo == "PROCURACAO" {
+	if e.NFSeModo == "PROCURACAO" || e.NFSeModo == "REPRESENTANTE_LEGAL" {
 		if _, err := s.M.Store.ObterProcurador(e.NFSeProcuradorID); err != nil {
-			erro(w, 400, "escolha o procurador (certificado com procuração eletrônica) para consultar a NFS-e")
+			if e.NFSeModo == "REPRESENTANTE_LEGAL" {
+				erro(w, 400, "escolha o certificado digital do representante legal para consultar a NFS-e")
+			} else {
+				erro(w, 400, "escolha o procurador (certificado com procuração eletrônica) para consultar a NFS-e")
+			}
 			return
 		}
 	}

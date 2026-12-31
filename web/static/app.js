@@ -153,7 +153,7 @@ async function entrar() {
 async function carregarEmpresas() {
   estado.empresas = await api("/empresas");
   validarEmpresa();
-  const sem = estado.empresas.filter(e => !e.tem_certificado), b = $("#banner");
+  const sem = estado.empresas.filter(e => !e.tem_certificado && !(e.nfse_procurador_id && ["PROCURACAO", "REPRESENTANTE_LEGAL"].includes(e.nfse_modo))), b = $("#banner");
   if (!estado.empresas.length) { b.innerHTML = `${svg("empresa")} Nenhuma empresa cadastrada. <a onclick="mostrar('empresas');novaEmpresa()">Cadastrar empresa pelo CNPJ ou certificado</a>`; b.classList.remove("hidden"); }
   else if (sem.length) { b.innerHTML = `${svg("chave")} ${sem.length} empresa(s) sem certificado digital — necessário para consultar a SEFAZ e baixar os XMLs recebidos. <a onclick="mostrar('empresas')">Incluir certificado</a>`; b.classList.remove("hidden"); }
   else b.classList.add("hidden");
@@ -298,7 +298,7 @@ async function sincronizar(tipos) {
     procs.filter(p => p.nfe_autxml && p.uf).forEach(p => pedir("NF-e (autXML)", p.nome, `/procuradores/${p.id}/nfe?forcar=1`));
   }
   if (tipos.includes("nfse"))
-    emps.filter(e => e.tem_certificado || (e.nfse_modo === "PROCURACAO" && e.nfse_procurador_id)).forEach(e => pedir("NFS-e", e.razao_social, `/captura/${e.id}/nfse?forcar=1`));
+    emps.filter(e => e.tem_certificado || (["PROCURACAO", "REPRESENTANTE_LEGAL"].includes(e.nfse_modo) && e.nfse_procurador_id)).forEach(e => pedir("NFS-e", e.razao_social, `/captura/${e.id}/nfse?forcar=1`));
   if (!tarefas.length) return;
   const res = await Promise.all(tarefas);
   let novos = 0; const erros = [], avisos = [];
@@ -598,9 +598,19 @@ VIEWS.empresas = async el => {
       if (a === "editar") editarEmpresa(e); else if (a === "cert") certificadoEmpresa(e.id); else if (a === "filial") novaEmpresa(empRaiz(e)); else if (a === "excluir") excluirEmpresa(e);
     };
   });
+  const procs = await api("/procuradores").catch(() => []);
+  const procNome = id => procs.find(p => p.id === id)?.nome || "";
+  const tagNFSe = e => {
+    if (!e.nfse_procurador_id) return "";
+    const n = procNome(e.nfse_procurador_id);
+    if (e.nfse_modo === "REPRESENTANTE_LEGAL") return `<div class="doc-sub" style="margin-top:3px"><span class="st AUTORIZADA">Representante legal</span>${n ? " " + esc(n) : ""}</div>`;
+    if (e.nfse_modo === "PROCURACAO") return `<div class="doc-sub" style="margin-top:3px"><span class="st PENDENTE">Procuração</span>${n ? " " + esc(n) : ""}</div>`;
+    return "";
+  };
   for (const e of estado.empresas) {
-    api(`/empresas/${e.id}/certificado`).then(c => $("#cert-" + e.id).innerHTML = `<div class="nome" style="color:var(--tx)" title="${esc(c.titular)}">${esc(String(c.titular).split(":")[0])}</div>até ${dia(c.valido_ate)} (${c.dias_restantes} dias)${c.herdado_de ? ` · <span class="st PENDENTE">da matriz</span>` : ""}${adm && e.cert_proprio ? ` · <a onclick="event.stopPropagation();removerCert(${e.id})" style="color:var(--er)">remover</a>` : ""}`)
-      .catch(() => { const c = $("#cert-" + e.id); if (c) c.innerHTML = `<span class="st CONTINGENCIA">Sem certificado</span>`; });
+    const extra = tagNFSe(e);
+    api(`/empresas/${e.id}/certificado`).then(c => $("#cert-" + e.id).innerHTML = `<div class="nome" style="color:var(--tx)" title="${esc(c.titular)}">${esc(String(c.titular).split(":")[0])}</div>até ${dia(c.valido_ate)} (${c.dias_restantes} dias)${c.herdado_de ? ` · <span class="st PENDENTE">da matriz</span>` : ""}${adm && e.cert_proprio ? ` · <a onclick="event.stopPropagation();removerCert(${e.id})" style="color:var(--er)">remover</a>` : ""}${extra}`)
+      .catch(() => { const c = $("#cert-" + e.id); if (c) c.innerHTML = extra ? `<span class="doc-sub">Sem e-CNPJ próprio</span>${extra}` : `<span class="st CONTINGENCIA">Sem certificado</span>`; });
   }
 };
 // Exclusão de empresa/filial: as notas podem ficar no monitor (sem empresa) ou ser excluídas.
@@ -626,19 +636,21 @@ async function excluirEmpresa(e) {
   };
 }
 // Escolha do certificado: instalado no Windows (repositório do usuário) ou arquivo .pfx.
-async function blocoCertificado(el, cnpjBase) {
+async function blocoCertificado(el, cnpjBase, opts = {}) {
+  const req = opts.opcional ? "" : "required";
   el.innerHTML = `<div class="tabs" style="margin-bottom:12px"><a data-c="win" class="on">Instalado no Windows</a><a data-c="arq">Arquivo .pfx / .p12</a></div><div class="cert-orig"></div>`;
   const aba = async c => {
     $$("[data-c]", el).forEach(a => a.classList.toggle("on", a.dataset.c === c));
     const box = $(".cert-orig", el);
-    if (c === "arq") { box.innerHTML = `<div class="form"><label class="w2">Arquivo .pfx / .p12<input type="file" name="arquivo" accept=".pfx,.p12" required></label><label>Senha<input type="password" name="senha" required></label></div>`; return; }
+    if (c === "arq") { box.innerHTML = `<div class="form"><label class="w2">Arquivo .pfx / .p12<input type="file" name="arquivo" accept=".pfx,.p12" ${req}></label><label>Senha<input type="password" name="senha" ${req}></label></div>`; return; }
     box.innerHTML = `<p class="muted">Procurando certificados instalados neste computador…</p>`;
     try {
-      const l = await api("/certificados/instalados");
-      if (!l.length) { box.innerHTML = `<div class="aviso">Nenhum certificado e-CNPJ instalado no Windows deste usuário. Use a aba <b>Arquivo .pfx / .p12</b>.</div>`; return; }
-      const pref = l.findIndex(c => c.valido && (!cnpjBase || c.cnpj.startsWith(cnpjBase)));
-      box.innerHTML = `<div class="certs">${l.map((c, i) => `<label class="cert-item ${c.valido ? "" : "off"}"><input type="radio" name="impressao" value="${esc(c.impressao)}" ${i === pref ? "checked" : ""} ${c.valido ? "" : "disabled"} required>
-        <div><b>${esc(c.titular)}</b><div class="doc-sub">${docFmt(c.cnpj)} · ${esc(c.emissor)} · ${c.valido ? "válido até " + dia(c.valido_ate) : "vencido em " + dia(c.valido_ate)}</div></div></label>`).join("")}</div>
+      const todos = await api("/certificados/instalados");
+      const l = opts.aceitarCPF ? todos : todos.filter(x => x.cnpj.length === 14);
+      if (!l.length) { box.innerHTML = `<div class="aviso">Nenhum certificado ${opts.aceitarCPF ? "e-CNPJ ou e-CPF" : "e-CNPJ"} instalado no Windows deste usuário. Use a aba <b>Arquivo .pfx / .p12</b>.</div>`; return; }
+      const pref = l.findIndex(x => x.valido && (!cnpjBase || x.cnpj.startsWith(cnpjBase)));
+      box.innerHTML = `<div class="certs">${l.map((x, i) => `<label class="cert-item ${x.valido ? "" : "off"}"><input type="radio" name="impressao" value="${esc(x.impressao)}" ${i === pref ? "checked" : ""} ${x.valido ? "" : "disabled"} ${req}>
+        <div><b>${esc(x.titular)}</b><div class="doc-sub">${x.cnpj.length === 11 ? "e-CPF" : "e-CNPJ"} · ${docFmt(x.cnpj)} · ${esc(x.emissor)} · ${x.valido ? "válido até " + dia(x.valido_ate) : "vencido em " + dia(x.valido_ate)}</div></div></label>`).join("")}</div>
         <p class="muted" style="font-size:12px">Se a chave puder ser exportada, uma cópia criptografada fica no cofre do monitor. Caso contrário, o monitor usa o certificado direto do Windows (que pode pedir confirmação de uso).</p>`;
     } catch (e) { box.innerHTML = `<div class="aviso">${esc(e.message)}. Use a aba <b>Arquivo .pfx / .p12</b>.</div>`; }
   };
@@ -646,6 +658,13 @@ async function blocoCertificado(el, cnpjBase) {
   await aba("win");
 }
 const certDoForm = f => f.get("impressao") ? { impressao: f.get("impressao") } : { arquivo: f.get("arquivo"), senha: f.get("senha") };
+function certDoBloco(el) {
+  const imp = $('input[name="impressao"]:checked', el)?.value;
+  if (imp) return { impressao: imp };
+  const arq = $('input[name="arquivo"]', el)?.files?.[0];
+  const senha = $('input[name="senha"]', el)?.value || "";
+  return arq ? { arquivo: arq, senha } : null;
+}
 function formCert(c) { const fd = new FormData(); for (const [k, v] of Object.entries(c)) fd.append(k, v); return fd; }
 let novaCert = null; // {arquivo, senha} escolhido no cadastro pelo certificado
 const cnpjRaizFmt = r => r.replace(/^(..)(...)(...)$/, "$1.$2.$3/");
@@ -676,6 +695,7 @@ function novaEmpresa(raizFilial) {
 }
 function formEmpresa(el, d, cert, existente) {
   const ies = d.inscricoes || [];
+  const usaRep = ["PROCURACAO", "REPRESENTANTE_LEGAL"].includes(d.nfse_modo);
   el.innerHTML = `${cert ? `<div class="aviso">${svg("chave")} Certificado de <b>${esc(cert.titular)}</b>, válido até ${dia(cert.valido_ate)}. Será incluído junto com a empresa.</div>` : ""}
   ${(d.fontes || []).length ? `<div class="doc-sub" style="margin:8px 0">Fontes: ${d.fontes.map(esc).join(" · ")}</div>` : ""}
   ${(d.avisos || []).map(a => `<div class="aviso">${esc(a).replace(/(https?:\/\/\S+)/, '<a onclick="window.open(\'$1\',\'_blank\')">$1</a>')}</div>`).join("")}
@@ -689,16 +709,62 @@ function formEmpresa(el, d, cert, existente) {
     <label>Inscrição Estadual ${ies.length ? `<select id="ie-sel"><option value="">Digitar…</option>${ies.map(i => `<option value="${esc(i.ie)}" ${i.ie === d.ie ? "selected" : ""}>${esc(i.ie)} · ${esc(i.uf)} · ${i.ativa ? "ativa" : "inativa"} (${esc(i.fonte)})</option>`).join("")}</select>` : ""}<input name="ie" value="${esc(d.ie || "")}" placeholder="ou ISENTO"></label>
     <label>Regime tributário<select name="regime">${[["LR", "Lucro Real"], ["LP", "Lucro Presumido"], ["SN", "Simples Nacional"], ["MEI", "MEI"]].map(([k, l]) => `<option value="${k}" ${(d.regime || d.regime_sugerido) === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
     <label>Ambiente SEFAZ<select name="ambiente"><option value="1" ${d.ambiente !== 2 ? "selected" : ""}>Produção</option><option value="2" ${d.ambiente === 2 ? "selected" : ""}>Homologação</option></select></label>
-    <label>Consulta de NFS-e Nacional<select name="nfse_modo" id="nfse-modo"><option value="PROPRIO">Certificado da própria empresa</option><option value="PROCURACAO" ${d.nfse_modo === "PROCURACAO" ? "selected" : ""}>Procuração eletrônica (certificado do contador)</option></select></label>
-    <label id="nfse-proc-l" class="${d.nfse_modo === "PROCURACAO" ? "" : "hidden"}">Procurador<select name="nfse_procurador_id" id="nfse-proc"><option value="">Carregando…</option></select></label>
+    <label>Consulta de NFS-e Nacional<select name="nfse_modo" id="nfse-modo"><option value="PROPRIO">Certificado da própria empresa</option><option value="REPRESENTANTE_LEGAL" ${d.nfse_modo === "REPRESENTANTE_LEGAL" ? "selected" : ""}>Representante legal (certificado digital)</option><option value="PROCURACAO" ${d.nfse_modo === "PROCURACAO" ? "selected" : ""}>Procuração eletrônica (certificado do contador)</option></select></label>
+    <label id="nfse-proc-l" class="w2 ${usaRep ? "" : "hidden"}"><span id="nfse-proc-rot">${d.nfse_modo === "REPRESENTANTE_LEGAL" ? "Certificado do representante legal (e-CPF)" : "Procurador"}</span><div class="com-botao"><select name="nfse_procurador_id" id="nfse-proc"><option value="">Carregando…</option></select>${ehAdmin() ? `<button type="button" class="btn sm" id="bt-novo-rep" title="Incluir certificado digital (e-CPF ou e-CNPJ)">${svg("mais")} Novo certificado</button>` : ""}</div></label>
     <label>Buscar notas recebidas automaticamente<select name="captura_automatica"><option value="1">Sim</option><option value="" ${existente && !d.captura_automatica ? "selected" : ""}>Não</option></select></label>
     ${String(d.cnpj || "").length === 14 && String(d.cnpj).slice(8, 12) !== "0001" ? `<label class="w2">Certificado da filial<select name="usar_cert_matriz"><option value="1">Usar o certificado da matriz (mesma raiz de CNPJ) quando a filial não tiver certificado próprio</option><option value="" ${existente && d.usar_cert_matriz === false ? "selected" : ""}>Somente certificado próprio da filial</option></select></label>` : ""}
-  </div>${d.endereco || d.logradouro ? `<div class="doc-sub">${esc([d.logradouro, d.numero, d.bairro, d.municipio, d.uf, d.cep].filter(Boolean).join(", "))}</div>` : ""}
+  </div>
+  <div id="nfse-novo-rep" class="card hidden" style="margin:8px 0 12px"></div>
+  ${d.endereco || d.logradouro ? `<div class="doc-sub">${esc([d.logradouro, d.numero, d.bairro, d.municipio, d.uf, d.cep].filter(Boolean).join(", "))}</div>` : ""}
   <div class="acoes"><button class="btn primary">${existente ? "Salvar alterações" : "Cadastrar empresa"}</button><button type="button" class="btn" onclick="fecharModal()">Cancelar</button></div></form>`;
   const sel = $("#ie-sel"); if (sel) sel.onchange = () => { if (sel.value) $("#fe [name=ie]").value = sel.value; };
-  $("#nfse-modo").onchange = () => $("#nfse-proc-l").classList.toggle("hidden", $("#nfse-modo").value !== "PROCURACAO");
-  api("/procuradores").then(ps => { $("#nfse-proc").innerHTML = ps.length ? ps.map(p => `<option value="${p.id}" ${p.id === d.nfse_procurador_id ? "selected" : ""}>${esc(p.nome)} (${docFmt(p.documento)})</option>`).join("")
-    : `<option value="">Nenhum procurador — cadastre em Configurações › Procuradores (contador)</option>`; }).catch(() => { });
+  let listaProcs = [];
+  const preencherProcs = (selId) => {
+    const modo = $("#nfse-modo").value;
+    const ord = modo === "REPRESENTANTE_LEGAL"
+      ? [...listaProcs].sort((a, b) => (b.documento.length === 11) - (a.documento.length === 11) || a.nome.localeCompare(b.nome))
+      : listaProcs;
+    const alvo = selId || +$("#nfse-proc").value || d.nfse_procurador_id || 0;
+    $("#nfse-proc").innerHTML = ord.length
+      ? ord.map(p => `<option value="${p.id}" ${p.id === alvo ? "selected" : ""}>${esc(p.nome)} (${p.documento.length === 11 ? "e-CPF" : "e-CNPJ"} ${docFmt(p.documento)})</option>`).join("")
+      : `<option value="">Nenhum certificado cadastrado — clique em "+ Novo certificado" ou cadastre em Configurações › Procuradores e representantes</option>`;
+  };
+  const atualizarModo = () => {
+    const m = $("#nfse-modo").value, vis = ["PROCURACAO", "REPRESENTANTE_LEGAL"].includes(m);
+    $("#nfse-proc-l").classList.toggle("hidden", !vis);
+    $("#nfse-proc-rot").textContent = m === "REPRESENTANTE_LEGAL" ? "Certificado do representante legal (e-CPF)" : "Procurador";
+    if (!vis) { $("#nfse-novo-rep").classList.add("hidden"); $("#nfse-novo-rep").innerHTML = ""; }
+    preencherProcs();
+  };
+  $("#nfse-modo").onchange = atualizarModo;
+  api("/procuradores").then(ps => { listaProcs = ps; preencherProcs(d.nfse_procurador_id); }).catch(() => { });
+  const btNovo = $("#bt-novo-rep");
+  if (btNovo) btNovo.onclick = () => {
+    const box = $("#nfse-novo-rep");
+    if (!box.classList.contains("hidden")) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    const rep = $("#nfse-modo").value === "REPRESENTANTE_LEGAL";
+    box.classList.remove("hidden");
+    box.innerHTML = `<h3 style="margin-top:0">${rep ? "Incluir certificado do representante legal" : "Incluir certificado do procurador"}</h3>
+      <div class="form"><label class="w2">Nome (opcional — usa o titular do certificado)<input id="novo-rep-nome"></label></div>
+      <div id="novo-rep-cert"></div>
+      <div class="acoes" style="margin-bottom:0"><button type="button" class="btn primary sm" id="novo-rep-ok">Incluir certificado</button><button type="button" class="btn sm" id="novo-rep-canc">Cancelar</button></div>`;
+    blocoCertificado($("#novo-rep-cert"), "", { aceitarCPF: true, opcional: true });
+    $("#novo-rep-canc").onclick = () => { box.classList.add("hidden"); box.innerHTML = ""; };
+    $("#novo-rep-ok").onclick = async () => {
+      const c = certDoBloco($("#novo-rep-cert"));
+      if (!c) { toast("Escolha um certificado instalado no Windows ou o arquivo .pfx/.p12", "var(--er)"); return; }
+      const bt = $("#novo-rep-ok"); bt.disabled = true; bt.textContent = "Incluindo…";
+      const fd = formCert(c);
+      fd.append("nome", $("#novo-rep-nome").value || "");
+      fd.append("uf", ($("#fe [name=uf]").value || "").toUpperCase());
+      try {
+        const p = await api("/procuradores", { method: "POST", body: fd });
+        listaProcs.push(p); preencherProcs(p.id);
+        box.classList.add("hidden"); box.innerHTML = "";
+        toast(`Certificado de ${esc(p.nome)} incluído`, "var(--ok)");
+      } catch (er) { toast(esc(er.message), "var(--er)"); bt.disabled = false; bt.textContent = "Incluir certificado"; }
+    };
+  };
   $("#fe").onsubmit = async ev => {
     ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
     const corpo = { ...f, nfse_procurador_id: +f.nfse_procurador_id || 0, ambiente: +f.ambiente, captura_automatica: !!f.captura_automatica, ciencia_automatica: !!existente?.ciencia_automatica, ativo: true, uf: f.uf.toUpperCase(), usar_cert_matriz: "usar_cert_matriz" in f ? !!f.usar_cert_matriz : true };
@@ -708,7 +774,7 @@ function formEmpresa(el, d, cert, existente) {
       fecharModal(); estado.view = "empresas"; await mostrar("empresas");
       const nova = estado.empresas.find(x => x.id === e.id);
       toast(existente ? "Empresa atualizada" : `Empresa ${esc(e.razao_social)} cadastrada${nova && nova.tem_certificado && !nova.cert_proprio ? " · usará o certificado da matriz" : ""}`, "var(--ok)");
-      if (!novaCert && !existente && !nova?.tem_certificado) certificadoEmpresa(e.id);
+      if (!novaCert && !existente && !nova?.tem_certificado && !["PROCURACAO", "REPRESENTANTE_LEGAL"].includes(corpo.nfse_modo)) certificadoEmpresa(e.id);
     } catch (er) { toast(esc(er.message), "var(--er)"); }
   };
 }
@@ -736,7 +802,7 @@ function certificadoEmpresa(id) {
   const emp = estado.empresas.find(e => e.id === id) || {};
   modal(`<h3>Certificado digital</h3><p class="muted">Necessário para consultar a SEFAZ, baixar as notas recebidas e manifestar. Escolha um certificado já instalado neste computador ou o arquivo .pfx.</p>
   <form id="fcert"><div id="cert-bloco"></div><div class="acoes"><button class="btn primary">Salvar certificado</button><button type="button" class="btn" onclick="fecharModal()">Agora não</button></div></form>`);
-  blocoCertificado($("#cert-bloco"), (emp.cnpj || "").slice(0, 8));
+  blocoCertificado($("#cert-bloco"), (emp.cnpj || "").slice(0, 8), { aceitarCPF: (emp.cnpj || "").length === 11 });
   $("#fcert").onsubmit = async ev => {
     ev.preventDefault(); const b = $("#fcert button.primary"); b.disabled = true; b.textContent = "Salvando…";
     try { const c = await api(`/empresas/${id}/certificado`, { method: "POST", body: formCert(certDoForm(new FormData(ev.target))) }); toast(`Certificado incluído: ${esc(c.titular)}${c.tipo === "REPOSITORIO" ? " (usado direto do Windows)" : ""}`, "var(--ok)"); fecharModal(); mostrar("empresas"); }
@@ -747,7 +813,7 @@ async function removerCert(id) { if (confirm("Remover o certificado desta empres
 
 /* ---------- Configurações ---------- */
 VIEWS.config = async el => {
-  const abas = [["usuarios", "Usuários"], ["monitoramento", "Monitoramento"], ["uf", "Alíquotas por UF"], ["mva", "MVA / ICMS-ST"], ["procuradores", "Procuradores (contador)"], ["integracao", "Integração com ERP"], ["backup", "Backup"], ["sistema", "Sistema"]];
+  const abas = [["usuarios", "Usuários"], ["monitoramento", "Monitoramento"], ["uf", "Alíquotas por UF"], ["mva", "MVA / ICMS-ST"], ["procuradores", "Procuradores e representantes"], ["integracao", "Integração com ERP"], ["backup", "Backup"], ["sistema", "Sistema"]];
   el.innerHTML = `<div class="tabs">${abas.map(([k, l]) => `<a class="${estado.abaCfg === k ? "on" : ""}" data-a="${k}">${l}</a>`).join("")}</div><div id="cfg"></div>`;
   $$(".tabs a", el).forEach(a => a.onclick = () => { estado.abaCfg = a.dataset.a; mostrar("config"); });
   await CFG[estado.abaCfg]($("#cfg"));
@@ -827,36 +893,37 @@ const UFS = "AC AL AM AP BA CE DF ES GO MA MG MS MT PA PB PE PI PR RJ RN RO RR R
 CFG.procuradores = async el => {
   const [ps, nsu] = await Promise.all([api("/procuradores"), api("/captura/status").catch(() => [])]);
   const ufSel = (v, attr) => `<select ${attr}><option value="">UF…</option>${UFS.map(u => `<option ${u === v ? "selected" : ""}>${u}</option>`).join("")}</select>`;
-  el.innerHTML = `<div class="card"><h3 style="margin-top:0">Procuradores (contador)</h3>
-    <p class="muted">O certificado do contador é usado de duas formas:<br>
-    <b>NFS-e Nacional</b> — por <b>procuração eletrônica NFS-e</b>: em Empresas › Editar, escolha "Procuração eletrônica" e o procurador.<br>
-    <b>NF-e</b> — a SEFAZ não aceita procuração; com o certificado do contador são baixadas as NF-e em que ele consta como <b>autorizado a obter o XML</b> (campo autXML da nota). Peça aos clientes que incluam o CPF/CNPJ do contador nesse campo no emissor. Só entram no monitor as notas das empresas cadastradas; as notas recebidas continuam exigindo o certificado da empresa. A busca é feita automaticamente e ao clicar em <b>Consultar</b> na tela NF-e / NFC-e.</p>
-    <div class="tbl"><table><thead><tr><th>Procurador</th><th>Certificado</th><th>UF</th><th>Buscar NF-e (autXML)</th><th>Última busca de NF-e</th><th class="n">Empresas NFS-e</th><th></th></tr></thead><tbody>
+  el.innerHTML = `<div class="card"><h3 style="margin-top:0">Procuradores e representantes legais</h3>
+    <p class="muted">Os certificados digitais cadastrados aqui (e-CPF ou e-CNPJ) podem ser usados de três formas:<br>
+    <b>Representante legal (NFS-e Nacional)</b> — com o certificado <b>e-CPF</b> do sócio/responsável legal da empresa na Receita Federal: em Empresas › Editar, escolha "Representante legal (certificado digital)" e selecione o certificado.<br>
+    <b>Procuração eletrônica (NFS-e Nacional)</b> — com o certificado do contador/procurador: em Empresas › Editar, escolha "Procuração eletrônica" e o procurador.<br>
+    <b>NF-e (autXML)</b> — a SEFAZ não aceita procuração nem e-CPF para consulta direta de CNPJ; com o certificado cadastrado são baixadas as NF-e em que o CPF/CNPJ consta como <b>autorizado a obter o XML</b> (campo autXML da nota). Só entram no monitor as notas das empresas cadastradas; as notas recebidas continuam exigindo o e-CNPJ da empresa. A busca é feita automaticamente e ao clicar em <b>Consultar</b> na tela NF-e / NFC-e.</p>
+    <div class="tbl"><table><thead><tr><th>Procurador / Representante</th><th>Certificado</th><th>UF</th><th>Buscar NF-e (autXML)</th><th>Última busca de NF-e</th><th class="n">Empresas NFS-e</th><th></th></tr></thead><tbody>
     ${ps.map(p => { const n = nsu.find(x => x.empresa_id === -p.id && x.servico === "NFE_AUTXML") || {};
-      return `<tr data-p="${p.id}"><td><b>${esc(p.nome)}</b><div class="doc-sub">${docFmt(p.documento)}</div></td><td class="doc-sub">${esc(p.titular)}${p.tipo === "REPOSITORIO" ? "<br>instalado no Windows" : ""}<br>válido até ${dia(p.valido_ate)}</td>
+      return `<tr data-p="${p.id}"><td><b>${esc(p.nome)}</b><div class="doc-sub">${p.documento.length === 11 ? "e-CPF" : "e-CNPJ"} · ${docFmt(p.documento)}</div></td><td class="doc-sub">${esc(p.titular)}${p.tipo === "REPOSITORIO" ? "<br>instalado no Windows" : ""}<br>válido até ${dia(p.valido_ate)}</td>
       <td>${ufSel(p.uf, `class="p-uf" style="width:76px"`)}</td><td><label class="chk-inline"><input type="checkbox" class="p-nfe" ${p.nfe_autxml ? "checked" : ""}> Ativa</label></td>
       <td class="doc-sub"><div style="max-width:300px;overflow-wrap:anywhere">${n.ultima_consulta ? `${dt(n.ultima_consulta)}${n.proxima_consulta ? ` · próxima ${dt(n.proxima_consulta)}` : ""}<br>${n.ultimo_c_stat ? n.ultimo_c_stat + " · " : ""}${esc(n.ultimo_motivo)}` : "ainda não realizada"}</div></td>
       <td class="n">${p.empresas}</td><td><button class="btn sm danger" onclick="remProcurador(${p.id})">Remover</button></td></tr>`; }).join("")
-      || `<tr><td colspan="7" class="muted">Nenhum procurador cadastrado.</td></tr>`}</tbody></table></div></div>
-    <form id="fproc" class="card" style="margin-top:16px"><h3 style="margin-top:0">Incluir procurador</h3>
-    <div class="form"><label class="w2">Nome (opcional — usa o titular do certificado)<input name="nome"></label><label>UF do procurador${ufSel(estado.empresas[0]?.uf || "", `name="uf"`)}</label>
+      || `<tr><td colspan="7" class="muted">Nenhum procurador ou representante cadastrado.</td></tr>`}</tbody></table></div></div>
+    <form id="fproc" class="card" style="margin-top:16px"><h3 style="margin-top:0">Incluir procurador ou representante legal</h3>
+    <div class="form"><label class="w2">Nome (opcional — usa o titular do certificado)<input name="nome"></label><label>UF${ufSel(estado.empresas[0]?.uf || "", `name="uf"`)}</label>
     <label class="chk-inline" style="align-self:end;white-space:normal"><input type="checkbox" name="nfe_autxml" checked> Buscar NF-e em que consta como autorizado (autXML)</label></div><div id="proc-cert" style="margin-top:10px"></div>
-    <div class="acoes"><button class="btn primary">Incluir procurador</button></div></form>`;
-  blocoCertificado($("#proc-cert"));
+    <div class="acoes"><button class="btn primary">Incluir certificado</button></div></form>`;
+  blocoCertificado($("#proc-cert"), "", { aceitarCPF: true });
   $$("tr[data-p]", el).forEach(tr => {
     const id = tr.dataset.p, salvar = async () => {
-      try { await api(`/procuradores/${id}`, { method: "PUT", json: { uf: $(".p-uf", tr).value, nfe_autxml: $(".p-nfe", tr).checked } }); toast("Procurador atualizado", "var(--ok)"); mostrar("config", true); }
+      try { await api(`/procuradores/${id}`, { method: "PUT", json: { uf: $(".p-uf", tr).value, nfe_autxml: $(".p-nfe", tr).checked } }); toast("Certificado atualizado", "var(--ok)"); mostrar("config", true); }
       catch (e) { toast(esc(e.message), "var(--er)"); mostrar("config", true); } };
     $(".p-uf", tr).onchange = salvar; $(".p-nfe", tr).onchange = salvar;
   });
   $("#fproc").onsubmit = async ev => {
     ev.preventDefault(); const f = new FormData(ev.target), fd = formCert(certDoForm(f));
     fd.append("nome", f.get("nome") || ""); fd.append("uf", f.get("uf") || ""); if (f.get("nfe_autxml")) fd.append("nfe_autxml", "1");
-    if (f.get("nfe_autxml") && !f.get("uf")) { toast("Informe a UF do procurador para buscar as NF-e", "var(--er)"); return; }
-    try { const p = await api("/procuradores", { method: "POST", body: fd }); toast(`Procurador ${esc(p.nome)} incluído`, "var(--ok)"); mostrar("config"); } catch (e) { toast(esc(e.message), "var(--er)"); }
+    if (f.get("nfe_autxml") && !f.get("uf")) { toast("Informe a UF para buscar as NF-e (autXML)", "var(--er)"); return; }
+    try { const p = await api("/procuradores", { method: "POST", body: fd }); toast(`Certificado de ${esc(p.nome)} incluído`, "var(--ok)"); mostrar("config"); } catch (e) { toast(esc(e.message), "var(--er)"); }
   };
 };
-async function remProcurador(id) { if (confirm("Remover este procurador? As empresas que o usam voltam a consultar NFS-e com o próprio certificado.")) { await api(`/procuradores/${id}`, { method: "DELETE" }); mostrar("config"); } }
+async function remProcurador(id) { if (confirm("Remover este certificado? As empresas que o usam voltam a consultar NFS-e com o próprio certificado.")) { await api(`/procuradores/${id}`, { method: "DELETE" }); mostrar("config"); } }
 CFG.integracao = async el => {
   const [c, wh] = await Promise.all([api("/config"), api("/integracoes/webhooks")]);
   el.innerHTML = `<div class="card"><h3>API local para o ERP</h3><div class="kv"><b>Endereço</b><span><code>http://127.0.0.1:${c.config.porta}/api/v1</code></span><b>Chave (header X-API-Key)</b><span><code>${esc(c.config.api_key)}</code></span>
@@ -918,11 +985,12 @@ CFG.monitoramento = async el => {
     <div class="acoes"><button class="btn primary">Salvar</button></div></form>
   <div class="card" style="margin-top:16px"><h3 style="margin-top:0">Situação por empresa</h3>
   ${emps.length ? `<div class="tbl"><table class="tab-mon"><thead><tr><th>Empresa</th><th>Automático</th><th>NF-e (SEFAZ)</th><th>NFS-e (Ambiente Nacional)</th></tr></thead><tbody>
-  ${emps.map(e => { const nfse = e.tem_certificado || (e.nfse_modo === "PROCURACAO" && e.nfse_procurador_id);
-    return `<tr><td><b>${docFmt(e.cnpj)}</b><div class="doc-sub">${esc(e.razao_social)}</div>${e.tem_certificado ? "" : `<span class="st CONTINGENCIA">sem certificado</span>`}</td>
+  ${emps.map(e => { const rep = ["PROCURACAO", "REPRESENTANTE_LEGAL"].includes(e.nfse_modo) && e.nfse_procurador_id, nfse = e.tem_certificado || rep;
+    const tag = e.tem_certificado ? "" : rep ? `<span class="st PENDENTE">NFS-e: ${e.nfse_modo === "REPRESENTANTE_LEGAL" ? "representante legal" : "procuração"}</span>` : `<span class="st CONTINGENCIA">sem certificado</span>`;
+    return `<tr><td><b>${docFmt(e.cnpj)}</b><div class="doc-sub">${esc(e.razao_social)}</div>${tag}</td>
     <td>${e.captura_automatica && ligado ? `<span class="st AUTORIZADA">Sim</span>` : `<span class="st CANCELADA">Não</span>`}</td>
     ${cel(e.id, "NFE_DISTDFE", e.tem_certificado)}${cel(e.id, "NFSE_ADN", nfse)}</tr>`; }).join("")}
-  ${procs.filter(p => p.nfe_autxml && p.uf).map(p => `<tr><td><b>${esc(p.nome)}</b><div class="doc-sub">Procurador · NF-e em que consta como autorizado (autXML)</div></td><td>${ligado ? `<span class="st AUTORIZADA">Sim</span>` : `<span class="st CANCELADA">Não</span>`}</td>${cel(-p.id, "NFE_AUTXML", true)}<td class="doc-sub">—</td></tr>`).join("")}
+  ${procs.filter(p => p.nfe_autxml && p.uf).map(p => `<tr><td><b>${esc(p.nome)}</b><div class="doc-sub">Procurador / Representante · NF-e em que consta como autorizado (autXML)</div></td><td>${ligado ? `<span class="st AUTORIZADA">Sim</span>` : `<span class="st CANCELADA">Não</span>`}</td>${cel(-p.id, "NFE_AUTXML", true)}<td class="doc-sub">—</td></tr>`).join("")}
   </tbody></table></div>` : `<p class="muted">Nenhuma empresa cadastrada.</p>`}</div>`;
   $("#fmon").onsubmit = async ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
     const iNFe = +f.intervalo_distdfe_min, iNFSe = +f.intervalo_nfse_min;

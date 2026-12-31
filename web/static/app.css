@@ -128,7 +128,7 @@ tr.total td{font-weight:700;background:var(--pri-s)}
 .lembrar input{width:auto}
 .lembrar a{font-size:12.5px;cursor:pointer}
 /* campo com botão Procurar e navegador de pastas */
-.com-botao{display:flex;gap:6px}.com-botao input{flex:1;min-width:0}
+.com-botao{display:flex;gap:6px}.com-botao input,.com-botao select{flex:1;min-width:0}
 .nav-cab{display:flex;gap:6px;margin-bottom:10px}.nav-cab input{flex:1;font-family:Consolas,monospace;font-size:12.5px}
 .nav-corpo{display:grid;grid-template-columns:170px 1fr;gap:10px;height:330px}
 .nav-atalhos,.nav-lista{border:1px solid var(--bd);border-radius:10px;overflow:auto;padding:4px}

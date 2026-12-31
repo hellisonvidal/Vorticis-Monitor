@@ -590,7 +590,7 @@ func (m *Monitor) executarCiclo(ctx context.Context, ciclo int) {
 					log.Printf("captura DF-e %s: %v", e.CNPJ, err)
 				}
 			}
-			if !m.Cfg.NaoBuscarNFSe && e.Ativo && e.CapturaAutomatica && (e.TemCertificado || (e.NFSeModo == "PROCURACAO" && e.NFSeProcuradorID > 0)) {
+			if !m.Cfg.NaoBuscarNFSe && e.Ativo && e.CapturaAutomatica && (e.TemCertificado || ((e.NFSeModo == "PROCURACAO" || e.NFSeModo == "REPRESENTANTE_LEGAL") && e.NFSeProcuradorID > 0)) {
 				if _, err := m.CapturarNFSe(ctx, e.ID, false); err != nil {
 					log.Printf("captura NFS-e %s: %v", e.CNPJ, err)
 				}

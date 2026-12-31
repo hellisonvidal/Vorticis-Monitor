@@ -15,10 +15,10 @@ import (
 )
 
 // Distribuição de NFS-e do Padrão Nacional pelo ADN (Ambiente de Dados Nacional).
-// GET {base}/contribuintes/DFe/{NSU}?lote=true&cnpjConsulta={CNPJ}, com TLS mútuo.
-// O certificado pode ser o da própria empresa (ou de outro CNPJ da mesma raiz) ou,
-// a partir de 01/11/2026, o de um procurador com procuração eletrônica NFS-e
-// concedida pela empresa — nesse caso cnpjConsulta indica a empresa representada.
+// GET {base}/contribuintes/DFe/{NSU}?lote=true&cnpjConsulta={CNPJ} (ou cpfConsulta={CPF}),
+// com TLS mútuo. O certificado pode ser o da própria empresa (ou de outro CNPJ
+// da mesma raiz), o do representante legal (e-CPF) ou o de um procurador com
+// procuração eletrônica NFS-e concedida pela empresa.
 var URLsADN = map[int]string{
 	1: "https://adn.nfse.gov.br",
 	2: "https://adn.producaorestrita.nfse.gov.br",
@@ -37,13 +37,14 @@ type ItemADN struct {
 
 // RetADN é o resultado de uma página da distribuição.
 type RetADN struct {
-	HTTP        int
-	Status      string
-	Itens       []ItemADN
-	Erros       []string
-	RetryAfter  time.Duration
-	SemNovos    bool // 404 ou lote vazio: não há documentos após o NSU informado
-	NegadoAcess bool // 401/403: certificado sem permissão (sem procuração / sem vínculo)
+	HTTP         int
+	Status       string
+	TipoConsulta string
+	Itens        []ItemADN
+	Erros        []string
+	RetryAfter   time.Duration
+	SemNovos     bool // 404 ou lote vazio: não há documentos após o NSU informado
+	NegadoAcess  bool // 401/403: certificado sem permissão (sem procuração / sem vínculo)
 }
 
 // Mensagem resume o retorno para exibição.
@@ -56,21 +57,23 @@ func (r *RetADN) Mensagem() string {
 	case r.SemNovos:
 		return "nenhuma NFS-e nova no Ambiente Nacional"
 	case r.NegadoAcess:
-		return fmt.Sprintf("acesso negado pelo Ambiente Nacional (HTTP %d): o certificado não tem procuração eletrônica NFS-e ou vínculo com este CNPJ", r.HTTP)
+		return fmt.Sprintf("acesso negado pelo Ambiente Nacional (HTTP %d): o certificado não tem procuração eletrônica NFS-e nem vínculo como representante legal deste CNPJ", r.HTTP)
 	}
 	return fmt.Sprintf("%d documento(s) recebido(s)", len(r.Itens))
 }
 
 // DistNFSe busca até 50 documentos a partir do NSU.
-func (c *Cliente) DistNFSe(ctx context.Context, nsu, cnpjConsulta string) (*RetADN, error) {
+func (c *Cliente) DistNFSe(ctx context.Context, nsu, docConsulta string) (*RetADN, error) {
 	base := URLsADN[c.Ambiente]
 	if base == "" {
 		base = URLsADN[1]
 	}
 	n, _ := strconv.ParseInt(strings.TrimLeft(nsu, "0"), 10, 64)
 	u := fmt.Sprintf("%s/contribuintes/DFe/%d?lote=true", base, n)
-	if cnpjConsulta != "" {
-		u += "&cnpjConsulta=" + cnpjConsulta
+	if len(docConsulta) == 11 {
+		u += "&cpfConsulta=" + docConsulta
+	} else if docConsulta != "" {
+		u += "&cnpjConsulta=" + docConsulta
 	}
 	resp, err := c.do(ctx, http.MethodGet, u, nil, map[string]string{"Accept": "application/json"})
 	if err != nil {
@@ -84,6 +87,7 @@ func (c *Cliente) DistNFSe(ctx context.Context, nsu, cnpjConsulta string) (*RetA
 	}
 	var b struct {
 		StatusProcessamento string          `json:"StatusProcessamento"`
+		TipoConsulta        string          `json:"TipoConsulta"`
 		LoteDFe             json.RawMessage `json:"LoteDFe"`
 		Erros               []struct {
 			Codigo    string `json:"Codigo"`
@@ -93,6 +97,7 @@ func (c *Cliente) DistNFSe(ctx context.Context, nsu, cnpjConsulta string) (*RetA
 	}
 	json.Unmarshal(corpo, &b)
 	r.Status = b.StatusProcessamento
+	r.TipoConsulta = b.TipoConsulta
 	for _, e := range b.Erros {
 		r.Erros = append(r.Erros, strings.TrimSpace(e.Codigo+" "+e.Descricao))
 	}

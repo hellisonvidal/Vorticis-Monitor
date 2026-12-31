@@ -97,3 +97,36 @@ func TestUltimaEmpresaDoUsuario(t *testing.T) {
 		t.Fatal("empresa excluída deve voltar para todas as empresas")
 	}
 }
+
+func TestNFSeRepresentanteLegal(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Empresa{CNPJ: "38147857000101", RazaoSocial: "Empresa Teste", UF: "PR"}
+	if err := s.SalvarEmpresa(e); err != nil {
+		t.Fatal(err)
+	}
+	p := &Procurador{Nome: "Representante", Documento: "12345678901", Tipo: "A1", PFX: []byte("x"), Senha: []byte("y")}
+	if err := s.SalvarProcurador(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SalvarNFSeEmpresa(e.ID, "REPRESENTANTE_LEGAL", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ObterEmpresa(e.ID)
+	if err != nil || got.NFSeModo != "REPRESENTANTE_LEGAL" || got.NFSeProcuradorID != p.ID {
+		t.Fatalf("empresa = %+v %v", got, err)
+	}
+	procs, err := s.ListarProcuradores()
+	if err != nil || len(procs) != 1 || procs[0].Empresas != 1 {
+		t.Fatalf("procuradores = %+v %v", procs, err)
+	}
+	if err := s.RemoverProcurador(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.ObterEmpresa(e.ID)
+	if got.NFSeModo != "PROPRIO" || got.NFSeProcuradorID != 0 {
+		t.Fatalf("remover certificado deve voltar empresa para PROPRIO: %+v", got)
+	}
+}

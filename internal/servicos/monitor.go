@@ -103,13 +103,14 @@ func (m *Monitor) AbrirCertificado(tipo string, pfxCifrado, senhaCifrada []byte)
 }
 
 // ClienteNFSe devolve o cliente para a NFS-e Nacional conforme a empresa:
-// certificado próprio ou certificado do procurador (procuração eletrônica).
+// certificado próprio, certificado do representante legal (e-CPF) ou
+// certificado do procurador (procuração eletrônica).
 func (m *Monitor) ClienteNFSe(empresaID int64) (*sefaz.Cliente, *store.Empresa, string, error) {
 	emp, err := m.Store.ObterEmpresa(empresaID)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("empresa %d não encontrada", empresaID)
 	}
-	if emp.NFSeModo != "PROCURACAO" {
+	if emp.NFSeModo != "PROCURACAO" && emp.NFSeModo != "REPRESENTANTE_LEGAL" {
 		c, e, err := m.ClienteSefaz(empresaID)
 		via := "certificado da empresa"
 		if e != nil && !e.CertProprio && e.CertEmpresa != "" {
@@ -119,9 +120,15 @@ func (m *Monitor) ClienteNFSe(empresaID int64) (*sefaz.Cliente, *store.Empresa, 
 	}
 	p, err := m.Store.ObterProcurador(emp.NFSeProcuradorID)
 	if err != nil {
+		if emp.NFSeModo == "REPRESENTANTE_LEGAL" {
+			return nil, emp, "", errors.New("a empresa está configurada para consultar NFS-e como representante legal, mas nenhum certificado foi escolhido — ajuste em Empresas › Editar")
+		}
 		return nil, emp, "", errors.New("a empresa está configurada para consultar NFS-e por procuração, mas nenhum procurador foi escolhido — ajuste em Empresas › Editar")
 	}
 	c, err := m.ClienteProcurador(p, emp.Ambiente)
+	if emp.NFSeModo == "REPRESENTANTE_LEGAL" {
+		return c, emp, "representante legal " + p.Nome, err
+	}
 	return c, emp, "procuração de " + p.Nome, err
 }
 

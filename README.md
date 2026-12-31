@@ -21,20 +21,20 @@ Arquitetura completa (ERD, motor de regras, máquina de estados, endpoints): [`d
 - **Usuários** (Configurações › Usuários): perfis Administrador, Fiscal e Consulta; editar, ativar/desativar, redefinir senha, excluir e último acesso. Cada usuário troca a própria senha pelo botão com o nome dele no topo.
 - **Logotipo da empresa** (Empresas › Editar): impresso no DANFE das NF-e que ela emite (o DANFSe v2.0 usa só a logomarca oficial da NFS-e, como manda a NT 008).
 - **Recebidos:** busca automática na SEFAZ (Distribuição DF-e) — só entram as NF-e em que a empresa é emitente ou destinatária (as notas em que ela é apenas transportadora ou autorizada a baixar o XML são ignoradas), manifestação do destinatário assinada e download do XML completo. Convive com outros monitores de notas que usam o mesmo CNPJ: respeita a regra de 1 hora da SEFAZ, detecta o bloqueio 656 causado por outro sistema e amplia o intervalo automaticamente.
-- **NFS-e Nacional (ADN):** busca automática das NFS-e prestadas e tomadas no Ambiente de Dados Nacional (`GET /contribuintes/DFe/{NSU}?lote=true&cnpjConsulta=`), com o certificado da própria empresa ou por **procuração eletrônica** — o contador cadastra o próprio certificado em Configurações › Procuradores e escolhe, em cada empresa, "Procuração eletrônica".
-- **NF-e pelo certificado do contador:** a SEFAZ não aceita procuração para NF-e; com o certificado do procurador o monitor baixa as NF-e em que ele consta como **autorizado a obter o XML** (`autXML`) e importa só as das empresas cadastradas (Configurações › Procuradores, com a UF do procurador).
+- **NFS-e Nacional (ADN):** busca automática das NFS-e prestadas e tomadas no Ambiente de Dados Nacional (`GET /contribuintes/DFe/{NSU}?lote=true&cnpjConsulta=`), com o certificado da própria empresa, como **representante legal** (certificado digital e-CPF do sócio/responsável na Receita) ou por **procuração eletrônica** — cadastre o certificado em Configurações › Procuradores e representantes (ou direto em Empresas › Editar) e escolha o modo na empresa.
+- **NF-e pelo certificado do contador:** a SEFAZ não aceita procuração para NF-e; com o certificado do procurador o monitor baixa as NF-e em que ele consta como **autorizado a obter o XML** (`autXML`) e importa só as das empresas cadastradas (Configurações › Procuradores e representantes, com a UF do procurador).
 - **Backup automático** (Configurações › Backup): diário ou semanal para pendrive, rede ou pasta da nuvem — cópia consistente do banco em ZIP (mantém as últimas N) e espelho incremental dos XMLs, que nunca são apagados no destino. As notas ficam guardadas no monitor sem prazo, mesmo depois dos 90 dias de disponibilidade na SEFAZ.
 - **Situação na SEFAZ** e **conferência fiscal** de cada documento (chave, CNPJ/IE, CFOP, NCM/CEST, ICMS, ST, DIFAL, IPI, PIS/COFINS, retenções, contingência).
 - **Cadastro da empresa só pelo CNPJ:** dados da Receita Federal (BrasilAPI, CNPJ.ws, ReceitaWS) e Inscrição Estadual pelo Sintegra (via CNPJ.ws) ou pela **SEFAZ da UF com o certificado digital** — inclusive cadastrando direto a partir do arquivo do certificado.
-- **Certificado digital** escolhido entre os **instalados no Windows** ou pelo arquivo .pfx. Chave exportável → cópia criptografada no cofre (AES-256-GCM + DPAPI); não exportável → o monitor assina pelo próprio Windows (CNG), sem copiar a chave.
+- **Certificado digital** escolhido entre os **instalados no Windows** (e-CNPJ e e-CPF) ou pelo arquivo `.pfx`/`.p12` (inclusive arquivos codificados em ASN.1 BER com comprimento indefinido). Chave exportável → cópia criptografada no cofre (AES-256-GCM + DPAPI); não exportável → o monitor assina pelo próprio Windows (CNG), sem copiar a chave.
 
 ## Downloads (Releases / pasta `release/`)
 São **duas versões separadas** — escolha uma:
 
 | Versão | Arquivo | Para quê |
 |---|---|---|
-| **Instalador** | `instalador/VorticisMonitor-Setup-1.10.4.exe` | Instala o programa para o usuário atual — **não exige administrador** —, com atalhos, inicialização automática opcional e desinstalador. Dados em `%LOCALAPPDATA%\Vorticis\Monitor`. |
-| **Portátil** | `portatil/VorticisMonitor-Portatil-1.10.4.exe` | Arquivo único, sem instalação: coloque numa pasta ou pendrive e abra. Dados na pasta `dados` criada ao lado do arquivo. |
+| **Instalador** | `instalador/VorticisMonitor-Setup-1.12.0.exe` | Instala o programa para o usuário atual — **não exige administrador** —, com atalhos, inicialização automática opcional e desinstalador. Dados em `%LOCALAPPDATA%\Vorticis\Monitor`. |
+| **Portátil** | `portatil/VorticisMonitor-Portatil-1.12.0.exe` | Arquivo único, sem instalação: coloque numa pasta ou pendrive e abra. Dados na pasta `dados` criada ao lado do arquivo. |
 
 `SHA256SUMS.txt` traz os hashes para conferência da integridade.
 

@@ -120,7 +120,13 @@ func lerPKCS7(b []byte) []*x509.Certificate {
 		Conteudo asn1.RawValue `asn1:"explicit,tag:0"`
 	}
 	if _, err := asn1.Unmarshal(b, &ci); err != nil {
-		return nil
+		der, berr := ber2der(b)
+		if berr != nil {
+			return nil
+		}
+		if _, err := asn1.Unmarshal(der, &ci); err != nil {
+			return nil
+		}
 	}
 	var sd struct {
 		Versao      int

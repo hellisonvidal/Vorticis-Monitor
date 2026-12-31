@@ -73,16 +73,16 @@ func percorrer(f func(ctx *windows.CertContext, leaf *x509.Certificate) (parar b
 	}
 }
 
-// ListarRepositorio lista os e-CNPJ instalados no Windows do usuário.
+// ListarRepositorio lista os certificados e-CNPJ e e-CPF instalados no Windows do usuário.
 func ListarRepositorio() ([]CertRepositorio, error) {
 	out := []CertRepositorio{}
 	agora := time.Now()
 	_, err := percorrer(func(_ *windows.CertContext, leaf *x509.Certificate) bool {
-		cnpj := extrairCNPJ(leaf)
-		if len(cnpj) != 14 || leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		doc := extrairCNPJ(leaf)
+		if (len(doc) != 14 && len(doc) != 11) || (leaf.KeyUsage != 0 && leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0) {
 			return false
 		}
-		out = append(out, CertRepositorio{Impressao: Impressao(leaf.Raw), Titular: leaf.Subject.CommonName, CNPJ: cnpj,
+		out = append(out, CertRepositorio{Impressao: Impressao(leaf.Raw), Titular: leaf.Subject.CommonName, CNPJ: doc,
 			Emissor: leaf.Issuer.CommonName, ValidoDe: leaf.NotBefore, Validade: leaf.NotAfter,
 			Valido: agora.After(leaf.NotBefore) && agora.Before(leaf.NotAfter)})
 		return false

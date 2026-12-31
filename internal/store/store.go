@@ -252,9 +252,10 @@ func (s *Store) ExcluirEmpresa(id int64, apagarDocumentos bool) error {
 	return tx.Commit()
 }
 
-// SalvarNFSeEmpresa grava como a empresa consulta a NFS-e Nacional.
+// SalvarNFSeEmpresa grava como a empresa consulta a NFS-e Nacional
+// (PROPRIO, PROCURACAO ou REPRESENTANTE_LEGAL).
 func (s *Store) SalvarNFSeEmpresa(id int64, modo string, procurador int64) error {
-	if modo != "PROCURACAO" {
+	if modo != "PROCURACAO" && modo != "REPRESENTANTE_LEGAL" {
 		modo, procurador = "PROPRIO", 0
 	}
 	var p any
@@ -265,7 +266,7 @@ func (s *Store) SalvarNFSeEmpresa(id int64, modo string, procurador int64) error
 	return err
 }
 
-// ---------------- Procurador (certificado de terceiro com procuração) ----------------
+// ---------------- Procurador / representante legal ----------------
 
 type Procurador struct {
 	ID        int64  `json:"id"`
@@ -297,7 +298,7 @@ func (s *Store) SalvarProcurador(p *Procurador) error {
 
 func (s *Store) ListarProcuradores() ([]*Procurador, error) {
 	rows, err := s.DB.Query(`SELECT id, nome, COALESCE(documento,''), tipo, COALESCE(titular,''), COALESCE(emissor,''), COALESCE(valido_ate,''), COALESCE(uf,''), nfe_autxml,
-		(SELECT COUNT(*) FROM empresa e WHERE e.nfse_procurador_id = procurador.id AND e.nfse_modo = 'PROCURACAO') FROM procurador ORDER BY nome`)
+		(SELECT COUNT(*) FROM empresa e WHERE e.nfse_procurador_id = procurador.id AND e.nfse_modo IN ('PROCURACAO','REPRESENTANTE_LEGAL')) FROM procurador ORDER BY nome`)
 	if err != nil {
 		return nil, err
 	}
